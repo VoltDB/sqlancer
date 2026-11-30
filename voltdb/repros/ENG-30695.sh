@@ -25,7 +25,10 @@ trap cleanup EXIT
 for _ in $(seq 1 180); do grep -q "Server completed initialization" "$W/start.log" 2>/dev/null && break; sleep 1; done
 grep -q "Server completed initialization" "$W/start.log" || exit 2
 sql() { "$V/bin/sqlcmd" --port=$(port 0) "$@" 2>&1; }
-lower=$(printf pw1 | shasum -a 256 | cut -c1-64)
+# sha256sum where there is one (Linux: the lab's Rocky 8 agents have no shasum), shasum on macOS
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
+lower=$(printf pw1 | sha256 | cut -c1-64)
+[ ${#lower} -eq 64 ] || { echo "no SHA-256 digest of the password: '$lower'"; exit 2; }
 upper=$(echo "$lower" | tr a-f A-F)
 for u in upper lower; do
     h=$([ $u = upper ] && echo "$upper" || echo "$lower")
