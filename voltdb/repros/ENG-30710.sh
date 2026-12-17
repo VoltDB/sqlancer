@@ -5,9 +5,10 @@
 HEADER
 # The runner's env: VOLTDB_HOME, PORT_BASE, WORKDIR (and VOLTDB_LICENSE, if any). One node with security on (the
 # administrator sqlancer). users/RemovedUserRepro.java: one client thread loads a one-class jar with @UpdateClasses and
-# removes it, again and again; the main thread adds a user with @SetYamlConfiguration, removes it, checks that
-# @GetYamlConfiguration no longer lists it, and logs in as it. Exit 0 if a removed user logs in (the bug), 1 if none
-# does in 300 users. CONTROL=1 runs without @UpdateClasses (then no removed user logs in).
+# removes it, again and again; the main thread adds a user, logs in as it, removes it, checks that it is no longer
+# listed, and logs in as it: with CREATE USER and DROP USER on 16.1 (SQL users), where @SetYamlConfiguration no longer
+# changes users, and with @SetYamlConfiguration before. Exit 0 if a removed user logs in (the bug), 1 if none does in 300
+# users, 2 if no added user could log in. CONTROL=1 runs without @UpdateClasses (then no removed user logs in).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 V=$VOLTDB_HOME

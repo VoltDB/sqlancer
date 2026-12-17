@@ -351,12 +351,11 @@ public class VoltDBStreamingSnapshotOracle implements TestOracle<VoltDBGlobalSta
             String rb = fb.get(300, TimeUnit.SECONDS);
             lastQuery = "two streaming snapshots at once, " + first + " and " + second + ", of "
                     + describe(tables, skip);
-            if (ra != null && rb != null) {
-                if (!inProgress(ra) && !inProgress(rb)) {
-                    skipOrFail(lastQuery, ra + "; " + rb);
-                }
+            if (ra != null && rb != null && inProgress(ra) && inProgress(rb)) {
                 throw new AssertionError(lastQuery + ": both were refused: " + ra + "; " + rb);
             }
+            // a stream that failed otherwise, whether or not the other was refused: one a node failure broke is given
+            // up
             for (String why : new String[] { ra, rb }) {
                 if (why != null && !inProgress(why)) {
                     skipOrFail(lastQuery, why);

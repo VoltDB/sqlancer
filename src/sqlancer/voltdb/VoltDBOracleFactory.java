@@ -260,8 +260,8 @@ public enum VoltDBOracleFactory implements OracleFactory<VoltDBGlobalState> {
         }
     },
     /**
-     * Logins (milestone 46), with --security: users added, changed and removed through @SetYamlConfiguration log in
-     * with their passwords and are refused with others, once expired, and once removed.
+     * Logins (milestone 46), with --security: users created, changed and dropped with SQL statements log in with their
+     * passwords and are refused with others, once expired or locked, and once dropped.
      */
     LOGIN {
         @Override

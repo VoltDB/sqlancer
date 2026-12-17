@@ -1459,28 +1459,34 @@ statements it checked; the summary has the line. Without `--security`, it skips 
 Milestone 46, with `--security`. Milestone 44's coverage run found failed logins never run (`AuthFailedBecause`, 0 of
 14 lines, and the log lines for a refused login), nor user expiry dates, nor users changed while the database runs.
 Each LOGIN check adds a user of its own, `loginN`, with a random password and the role `user`, `sqlancer_read` or
-`sqlancer_write`, through `@SetYamlConfiguration`: a YAML document with the password in plain text, one with it masked
-(its SHA-256 digest, `plaintext: false`), or assignments (`.users[loginN].password=...`). Then:
+`sqlancer_write`, with `CREATE USER`: the password in plain text (`PASSWORD`), or as its SHA-256 digest in uppercase or
+lowercase hex (`PASSWORD HASH`). Then:
 
-1. `@GetYamlConfiguration('deployment.users')` must list the user with its role and its password masked (the digest in
-   uppercase hex, `plaintext: false`);
+1. `@SystemCatalog USERS` must list the user with its role, expiry date and lock;
 2. the user must log in with its password, and be refused with another; a user that does not exist must be refused;
 3. one change: a new password (the old one is refused, the new one logs in); an expiry date in the past (refused), then
-   one in the future (logs in); an expiry date in the future set by a YAML document; another role; or a change VoltDB
-   must refuse, after which the user logs in as before: an expiry date that is not a date, or the only administrator
-   made a plain user;
-4. the user is removed (`.users[loginN]=null`); it must no longer be listed, and must be refused.
+   none (logs in); an expiry date in the future; another role (`GRANT ROLE`, `REVOKE ROLE`); a locked account (refused),
+   then unlocked (logs in); or a change VoltDB must refuse, after which the user logs in as before: an expiry date that
+   is not a date, a user that exists already or does not exist, a role that does not exist, or the only administrator
+   locked, dropped or made a plain user;
+4. the user is dropped; it must no longer be listed, and must be refused.
+
+These are SQL users (16.1, ENG-29740). The first start moves the configuration's users into the user storage, and from
+then on `@SetYamlConfiguration` accepts a change of users and ignores it, with a warning. Until 2026-12 LOGIN changed
+users that way; on a version without SQL users it now skips every check. The user statements run on the tested cluster
+only, not on the mirror. The first start also drops a user's roles that do not exist yet, so the provider grants
+`reader` and `writer` theirs once it has created them.
 
 Logins use the native client, each a new connection closed at once: the JDBC driver reports every failed connection as
-"Unable to connect to the cluster", where the client reports "Authentication rejected". Changes to the deployment take
-turns with CONFIG's. At exit LOGIN prints its checks, the logins accepted and refused, and the user changes refused;
+"Unable to connect to the cluster", where the client reports "Authentication rejected". Checks take turns with
+CONFIG's. At exit LOGIN prints its checks, the logins accepted and refused, and the user changes refused;
 the summary has the line. Without `--security` it skips every check.
 
-A masked password in lowercase hex, as `shasum` prints it, gives a user that is refused with every password: VoltDB
-keeps the digest as given and compares it with the client's in uppercase (ENG-30695). While avoiding known bugs,
-LOGIN masks passwords in uppercase; otherwise half of the masked ones are in lowercase, and the login fails.
+In a configuration, a masked password in lowercase hex, as `shasum` prints it, gave a user that was refused with every
+password: VoltDB kept the digest as given and compared it with the client's in uppercase (ENG-30695). `PASSWORD HASH`
+takes either case.
 
-In a 5-minute trial on 1 node with TLS, beside NoREC, PERMS and CONFIG: 167 checks, 334 logins accepted, 574 refused
+Before SQL users, in a 5-minute trial on 1 node with TLS, beside NoREC, PERMS and CONFIG: 167 checks, 334 logins accepted, 574 refused
 and 32 user changes refused. In run-coverage.sh's 10-minute security run, against milestone 44's six runs:
 `AuthFailedBecause` 14 of 14 lines (from 0), `AuthUser` 36 of 46 (from 28), `HashAuthenticationRequest` 23 of 31
 (from 19), `SetYamlConfiguration` 294 of 396 (from 173), `YamlUtils.PropertyParser` 56 of 68 (from 34); security as a
@@ -1538,7 +1544,7 @@ the failures checked, the calls a node failure interrupted, the classes replaced
 summary has the line. Without `--procedure-classpath`, or on a JRE without a compiler, it skips every check.
 
 A user change by `@SetYamlConfiguration` that races an `@UpdateClasses` reaches the deployment but not the catalog, so
-a removed user still logs in (ENG-30710). While avoiding known bugs, JAVAPROC's `@UpdateClasses` calls hold the lock
+a removed user still logs in (ENG-30710); LOGIN now changes users with SQL statements. While avoiding known bugs, JAVAPROC's `@UpdateClasses` calls hold the lock
 that LOGIN's and CONFIG's checks hold, so classes change only between them. A classes change also restarts a task that
 `ON ERROR STOP` stopped (ENG-30711), so they wait for TASK's checks too.
 
@@ -2504,7 +2510,7 @@ The bugs below were found in milestones 43, 46, 47 and 48.
 | Ticket | Issue | Workaround |
 | --- | --- | --- |
 | ENG-30694 | An HTTP export target in batch mode whose endpoint has no query string fails every batch after sending it (`getQuery().contains(...)` on null, a NullPointerException), sends it again on every retry, and the stream exports nothing more. Found by milestone 47's batch mode; `repros/ENG-30694.sh`. A hang, Blocker for V16.1.0. | While `--avoid-known-bugs` is true, the batch endpoint has a query string (`?sqlancer=1`). |
-| ENG-30695 | A user whose masked password (`plaintext: false`) is given in lowercase hex is refused with every password, with no warning: the catalog keeps the digest as given and logins compare it with the client's in uppercase. Found by LOGIN (milestone 46); `repros/ENG-30695.sh`. Major. | While `--avoid-known-bugs` is true, LOGIN masks passwords in uppercase. |
+| ENG-30695 | A user whose masked password (`plaintext: false`) is given in lowercase hex is refused with every password, with no warning: the catalog keeps the digest as given and logins compare it with the client's in uppercase. Found by LOGIN (milestone 46); `repros/ENG-30695.sh`. Major. | None: LOGIN uses `PASSWORD HASH` (SQL users), which takes either case. |
 | ENG-30696 | DDL fails with "Unable to find reference for catalog item" while `voltadmin stop` takes a node out: the stopping node verifies catalog updates it no longer applies. Lab build #56's upgrade run, on 16.0.0; not reproduced locally. Major. | The error counts as a node failure (VoltDBErrors). |
 | ENG-30704 | A node stopped with `voltadmin stop` sometimes logs FATAL partition detection ("fewer than half of the previous servers") after it has shut down, as the survivors hang up on it before its JVM exits; also after a forced exit, when the orderly shutdown stalls (milestone 51). Milestone 48's graceful stops, under load only; no reliable reproduction. Minor. | FATAL lines a stopped node logs after its shutdown, or its forced exit, are not counted (`chaos.excluded`). |
 | ENG-30705 | A task that `ON ERROR STOP` has stopped runs again after the node that ran it fails: the node that takes over starts its scheduler again (RUNNING) and runs the procedure once more. Found by TASK in lab build #61's kill run; `repros/ENG-30705.sh`; 16.0.0 too. Major. | While `--avoid-known-bugs` is true and nodes fail, TASK does not check the state of a task stopped by an error (the row counts still are). |

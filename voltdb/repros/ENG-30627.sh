@@ -26,6 +26,9 @@ trap '"$V/bin/voltadmin" shutdown --force -H "localhost:$((B + 1))" -u admin -p 
 for _ in $(seq 1 120); do grep -q "Server completed initialization" "$C/start.log" && break; sleep 1; done
 echo "CREATE ROLE r_read WITH SQLREAD; CREATE TABLE T (a INTEGER); CREATE PROCEDURE SECRET_P AS SELECT COUNT(*) FROM T WHERE a = 42;" |
     "$V/bin/sqlcmd" --port=$B --user=admin --password=admin >"$C/setup.log" 2>&1
+# 16.1 on (SQL users): the first start moved reader into the user storage without r_read, which did not exist yet.
+# Earlier versions refuse this statement and need none: they take the role from the configuration
+echo "GRANT ROLE r_read TO USER reader;" | "$V/bin/sqlcmd" --port=$B --user=admin --password=admin >"$C/grant.log" 2>&1
 out=$(echo "DROP TABLE T;" | "$V/bin/sqlcmd" --port=$B --user=reader --password=reader 2>&1)
 echo "$out" | grep -v "^ *at "
 if echo "$out" | grep -q "SECRET_P"; then exit 0; fi
