@@ -1509,7 +1509,8 @@ or refused:
 
 1. `@SystemCatalog USERS` must list the check's users with their roles, expiry date and lock, and `@SystemCatalog ROLES`
    its roles with every permission they have or that is included, and the procedures they may execute;
-2. each user must log in with its password, its name written in any case, or be refused if it is locked or expired;
+2. half of the users log in anew, and those without an open session always: with their password and their name in any
+   case, they must get in, or be refused if locked or expired;
 3. each user's session must be allowed exactly what its roles allow: a query (SQLREAD), a change (SQL), the table's
    `select` and `delete` procedures (DEFAULTPROCREAD, DEFAULTPROC), each of the two procedures (ALLPROC, or EXECUTE on
    it), and `DROP USER ... IF EXISTS` of a user that does not exist (ADMIN). The session was opened before the change, so
@@ -1555,6 +1556,7 @@ Left out:
   sent as parameters;
 - calls of compound procedures, which need a class: COMPOUNDPROC is checked through ALLPROC, which it includes, and
   `@SystemCatalog ROLES`;
+- the refusal to drop a user that a task runs as (`AS USER`): no task here names a user of USERDDL's;
 - the statements during an in-service upgrade, a node failure, a resize, a crash or with XDCR, as `--security` does not
   mix with these, and under Kerberos or LDAP, which need servers of their own.
 
