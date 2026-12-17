@@ -53,8 +53,10 @@ Usage: voltdb/run-sqlancer.sh --voltdb <dir> [options] [-- <provider options>]
   --upgrade-at S     seconds into the run to start the upgrade (default: a third of --duration)
   --security         enable security: SQLancer connects as the administrator "sqlancer", and the provider gets
                      --security true, for the PERMS oracle's users "reader" (role sqlancer_read, SQLREAD) and
-                     "writer" (role sqlancer_write, SQL). Not with --kill-interval, --resize-interval,
-                     --crash-interval, --xdcr or --upgrade-from.
+                     "writer" (role sqlancer_write, SQL), and for LOGIN and USERDDL, which make users of
+                     their own. Once SQLancer has ended, voltdb/check-set-security.sh turns security off and
+                     on again. Not with --kill-interval, --resize-interval, --crash-interval, --xdcr or
+                     --upgrade-from.
   --ssl              TLS (milestone 42): the cluster's client, admin and internal connections use TLS, with a
                      self-signed certificate made for the run (keytool); SQLancer, sqlcmd and voltadmin connect over
                      it. With --xdcr (milestone 55), both clusters use the certificate, and DR runs over TLS too
@@ -1308,6 +1310,21 @@ if [ -e "$results/sqlancer/hung" ]; then
 fi
 log "SQLancer exited with $sqlancer_exit"
 
+# SET SECURITY (milestone 59): turned off, it lets every user do anything, so it is checked once no oracle runs
+set_security_failed=false
+set_security=
+if $security && ! $sqlancer_hung; then
+    within 600 "$script_dir/check-set-security.sh" --voltdb "$voltdb_home" --port "$(client_port 0)" --user sqlancer \
+        --password sqlancer -- ${ssl_sqlcmd[@]+"${ssl_sqlcmd[@]}"} >"$results/set-security.log" 2>&1
+    case $? in
+    0) ;;
+    3) log "SET SECURITY not checked: this version has no SQL users" ;;
+    *) set_security_failed=true ;;
+    esac
+    set_security=$(grep -m1 "^SET SECURITY checks:" "$results/set-security.log")
+    ! $set_security_failed || log "The SET SECURITY check FAILED (set-security.log)"
+fi
+
 chaos_failed=false
 kills=0
 rejoins=0
@@ -1560,6 +1577,7 @@ long_repairs=$(cat "$results"/servers/node*/volt.log "$results"/servers/add*-*/v
 result=PASS
 [ "$sqlancer_exit" -eq 0 ] && [ ${#failures[@]} -eq 0 ] && [ ${#down[@]} -eq 0 ] && [ "$fatal" -eq 0 ] &&
     ! $chaos_failed && ! $resize_failed && ! $crash_failed && ! $upgrade_failed && ! $export_failed &&
+    ! $set_security_failed &&
     [ "$conflicts" -eq 0 ] && [ ${#oversized[@]} -eq 0 ] && ! $sqlancer_hung || result=FAIL
 {
     echo "RESULT: $result"
@@ -1584,6 +1602,9 @@ result=PASS
     grep -m1 "^IMPORT checks:" "$results/sqlancer/out.log" 2>/dev/null
     grep -m1 "^STATS calls checked:" "$results/sqlancer/out.log" 2>/dev/null
     grep -m1 "^LOGIN checks:" "$results/sqlancer/out.log" 2>/dev/null
+    grep -m1 "^USERDDL checks:" "$results/sqlancer/out.log" 2>/dev/null
+    [ -n "$set_security" ] && echo "$set_security$($set_security_failed && echo " (set-security.log)")"
+    $set_security_failed && [ -z "$set_security" ] && echo "SET SECURITY checks: did not finish (set-security.log)"
     grep -m1 "^JAVAPROC checks:" "$results/sqlancer/out.log" 2>/dev/null
     grep -m1 "^STREAMSNAP streams checked:" "$results/sqlancer/out.log" 2>/dev/null
     grep -m1 "^METRICS checks:" "$results/sqlancer/out.log" 2>/dev/null

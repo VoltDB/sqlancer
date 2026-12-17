@@ -78,6 +78,9 @@ see [The TLSRELOAD oracle](#the-tlsreload-oracle).
 Since milestone 55 `--ssl` combines with `--xdcr`, and DR runs over TLS too; see [XDCR over TLS](#xdcr-over-tls-milestone-55).
 Since milestone 58 the SQLCMD oracle runs queries through sqlcmd as well as JDBC, and compares an old sqlcmd with a new
 one (ENG-30789); see [The SQLCMD oracle](#the-sqlcmd-oracle).
+Since milestone 59 the USERDDL oracle runs every SQL statement that configures users and roles and checks what each
+user may then do, and `--security` runs end with a check of `SET SECURITY`; see
+[The USERDDL oracle](#the-userddl-oracle).
 `SMOKE`, from
 milestone 1, only reads every table and checks that the queries succeed. `voltdb/run-sqlancer.sh` (milestone 4) starts a
 cluster, runs SQLancer against it and saves the results. A nightly lab job (milestone 7) runs it against master's kit;
@@ -1491,6 +1494,69 @@ and 32 user changes refused. In run-coverage.sh's 10-minute security run, agains
 `AuthFailedBecause` 14 of 14 lines (from 0), `AuthUser` 36 of 46 (from 28), `HashAuthenticationRequest` 23 of 31
 (from 19), `SetYamlConfiguration` 294 of 396 (from 173), `YamlUtils.PropertyParser` 56 of 68 (from 34); security as a
 whole 26.3% of its lines (from 23.4%). The rest is mostly LDAP and Kerberos, which need servers of their own.
+
+## The USERDDL oracle
+
+Milestone 59, with `--security`: the SQL statements that configure users and roles (16.1, ENG-29740). LOGIN changes one
+thing about one user and checks who may log in; USERDDL runs every form of the statements, and checks what each user
+may do afterwards.
+
+Each check makes a table, two procedures, two roles and one or two users of its own, then runs three to seven batches
+of one to four random statements, each as the administrator or, now and then, as one of the users. It keeps a model of
+the users, roles and grants, which says what each statement should do, and which error VoltDB must give when it must
+refuse it. A batch is one change: if one statement is refused, nothing of it may be applied. After every batch, accepted
+or refused:
+
+1. `@SystemCatalog USERS` must list the check's users with their roles, expiry date and lock, and `@SystemCatalog ROLES`
+   its roles with every permission they have or that is included, and the procedures they may execute;
+2. each user must log in with its password, its name written in any case, or be refused if it is locked or expired;
+3. each user's session must be allowed exactly what its roles allow: a query (SQLREAD), a change (SQL), the table's
+   `select` and `delete` procedures (DEFAULTPROCREAD, DEFAULTPROC), each of the two procedures (ALLPROC, or EXECUTE on
+   it), and `DROP USER ... IF EXISTS` of a user that does not exist (ADMIN). The session was opened before the change, so
+   the change must reach open sessions. It stays open when its user is locked or expires, and is refused everything once
+   its user is dropped.
+
+| Statement | Checked by | What is checked |
+| --- | --- | --- |
+| `CREATE USER name PASSWORD 'p'`, `PASSWORD HASH 'h'` | LOGIN, USERDDL | logs in with the password; the hash in either case |
+| `CREATE USER ... ROLES a, b`, `EXPIRES 'date'`, `ACCOUNT LOCK` | USERDDL | in any order; none, one or several roles; a role twice or unknown is refused |
+| `CREATE USER IF NOT EXISTS` | USERDDL | an existing user keeps its password, roles, date and lock |
+| `ALTER USER ... PASSWORD`, `PASSWORD HASH`, `EXPIRES 'date'`, `EXPIRES NULL`, `ACCOUNT LOCK`, `ACCOUNT UNLOCK` | LOGIN, USERDDL | |
+| `ALTER USER` of the user's own password | USERDDL | allowed without any permission; with anything else in the batch, refused |
+| `DROP USER`, `DROP USER ... IF EXISTS` | LOGIN, USERDDL | its session is refused everything |
+| `GRANT ROLE ... TO USER`, `REVOKE ROLE ... FROM USER` | LOGIN, USERDDL | built-in roles too; a role held already, or not held, is refused |
+| `CREATE ROLE [IF NOT EXISTS] ... [WITH ...]` | USERDDL | none to several permissions, with their aliases SYSPROC and ADHOC |
+| `DROP ROLE [IF EXISTS]` | USERDDL | refused while a user holds the role or a procedure allows it, unless the batch creates it again |
+| `GRANT PERMISSION ... TO ROLE`, `REVOKE PERMISSION ... FROM ROLE` | USERDDL | REVOKE takes away only a permission given by name |
+| `GRANT EXECUTE ON PROCEDURE ... TO ROLE`, `REVOKE EXECUTE ... FROM ROLE`, `CREATE PROCEDURE ... ALLOW` | USERDDL | table and system procedures are refused |
+| `SET SECURITY = ON`, `OFF` | `voltdb/check-set-security.sh` | see below |
+| The only administrator locked, dropped or stripped | LOGIN | refused |
+
+Names are written in any case, some in double quotes with characters that need them; passwords and dates are literals or
+`?` parameters; words are separated by blanks, line breaks or comments. About one step in seven is a statement VoltDB
+must refuse whatever the users are: a user statement in a batch with another kind, too many or too few parameters, a
+masked or malformed password hash, a date that does not exist, wrong syntax.
+
+Statements go through `@AdHoc` on the tested cluster only, as LOGIN's do: the mirror, 16.0.0, has no such statements.
+On a version without SQL users, USERDDL skips every check. Checks take turns with LOGIN's and CONFIG's. At exit
+USERDDL prints its checks, the batches applied and refused, the calls that users were allowed and refused, and the
+logins; the summary has the line.
+
+While security is off, every user may do anything, and PERMS and LOGIN would fail. So USERDDL asks only for `SET SECURITY
+= ON`, where it must be refused, and `run-sqlancer.sh --security` runs `voltdb/check-set-security.sh` once SQLancer has
+ended: only an administrator may turn security off; while it is off, everyone may do anything, without a user too; it
+cannot be turned on again while the only administrator is locked (ENG-31041); once on again, the users may do what they
+could before, and a user made while it was off may log in. The summary has its line, and a failure fails the run; the
+output is in `set-security.log`.
+
+Left out:
+- a literal, or a name in double quotes, with a backslash right before a quote, such as the password `x\`: in a batch,
+  VoltDB splits the statements as if the backslash escaped the quote, and refuses them as invalid. Such passwords are
+  sent as parameters;
+- calls of compound procedures, which need a class: COMPOUNDPROC is checked through ALLPROC, which it includes, and
+  `@SystemCatalog ROLES`;
+- the statements during an in-service upgrade, a node failure, a resize, a crash or with XDCR, as `--security` does not
+  mix with these, and under Kerberos or LDAP, which need servers of their own.
 
 ## The JAVAPROC oracle
 

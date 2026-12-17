@@ -36,6 +36,7 @@ import sqlancer.voltdb.oracle.VoltDBTLPOracle;
 import sqlancer.voltdb.oracle.VoltDBTaskOracle;
 import sqlancer.voltdb.oracle.VoltDBTlsReloadOracle;
 import sqlancer.voltdb.oracle.VoltDBTtlOracle;
+import sqlancer.voltdb.oracle.VoltDBUserStatementOracle;
 import sqlancer.voltdb.oracle.VoltDBViewOracle;
 import sqlancer.voltdb.oracle.VoltDBWindowOracle;
 import sqlancer.voltdb.oracle.VoltDBXdcrConflictOracle;
@@ -267,6 +268,17 @@ public enum VoltDBOracleFactory implements OracleFactory<VoltDBGlobalState> {
         @Override
         public TestOracle<VoltDBGlobalState> create(VoltDBGlobalState globalState) {
             return new VoltDBLoginOracle(globalState);
+        }
+    },
+    /**
+     * The SQL statements that configure users and roles (milestone 59), with --security: after each change,
+     * {@code @SystemCatalog} must list the users and roles it should have made, and each user must be allowed exactly
+     * what its roles allow.
+     */
+    USERDDL {
+        @Override
+        public TestOracle<VoltDBGlobalState> create(VoltDBGlobalState globalState) {
+            return new VoltDBUserStatementOracle(globalState);
         }
     },
     /**
