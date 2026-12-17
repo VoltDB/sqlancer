@@ -61,14 +61,17 @@ public class VoltDBProvider extends SQLProviderAdapter<VoltDBProvider.VoltDBGlob
     private static final long CRASH_CONNECT_MILLIS = 660_000;
 
     private static final AtomicBoolean ROLES_CREATED = new AtomicBoolean();
-    // how long a new database waits for XDCR to apply what is queued before it drops its name's leftovers (ENG-30630)
+    // how long a new database waits for XDCR to apply what is queued before it drops its name's leftovers, and a change
+    // of a DR table before it runs on the other cluster (ENG-30630)
     private static final long DR_APPLIED_MILLIS = 60_000;
     // with resizes (milestone 56): after a shrink the other cluster's DR consumer keeps trying the removed hosts for
     // about a minute, and replication from this cluster waits until it moves on; 60 s ran out 5 times in a 15-minute
     // trial, and each drop that followed paused the stream for good (ENG-30630)
     private static final long DR_APPLIED_MILLIS_RESIZES = 240_000;
-    // VoltDB's default DR flush interval (deployment systemsettings/flushinterval/dr) is 1 s; a little more
-    private static final long DR_FLUSH_MILLIS = 1_500;
+    // how long until @Statistics DRPRODUCERPARTITION counts a row just written: VoltDB flushes DR buffers every second
+    // by default (deployment systemsettings/flushinterval/dr), and refreshes these statistics only every 5 s
+    // (DR_STATS_TICK_INTERVAL); a little more than both
+    private static final long DR_QUEUED_MILLIS = 7_000;
 
     public VoltDBProvider() {
         super(VoltDBGlobalState.class, VoltDBOptions.class);
@@ -214,14 +217,14 @@ public class VoltDBProvider extends SQLProviderAdapter<VoltDBProvider.VoltDBGlob
             // ENG-30630: the earlier database of this name may have written through the other cluster, and rows still
             // on their way to this one when it drops and recreates the tables pause that DR stream for good; so
             // everything either cluster has queued for the other is applied first
-            if (globalState.getDbmsSpecificOptions().avoidKnownBugs) {
-                awaitDrApplied(
-                        globalState.getDbmsSpecificOptions().resizes ? DR_APPLIED_MILLIS_RESIZES : DR_APPLIED_MILLIS,
-                        sqlCon, peerCon);
+            long wait = !globalState.getDbmsSpecificOptions().avoidKnownBugs ? 0
+                    : globalState.getDbmsSpecificOptions().resizes ? DR_APPLIED_MILLIS_RESIZES : DR_APPLIED_MILLIS;
+            if (wait > 0) {
+                awaitDrApplied(wait, "dropping the earlier database's tables", sqlCon, peerCon);
             }
             dropLeftovers(globalState, sqlCon, true);
             dropLeftovers(globalState, peerCon, false);
-            sqlCon.setPeer(peerCon);
+            sqlCon.setPeer(peerCon, wait);
         } else {
             dropLeftovers(globalState, sqlCon, true);
         }
@@ -294,14 +297,14 @@ public class VoltDBProvider extends SQLProviderAdapter<VoltDBProvider.VoltDBGlob
         }
     }
 
-    // waits, for up to DR_APPLIED_MILLIS, until each cluster's DR producer has had acknowledged every transaction it
+    // waits, for up to waitMillis, until each cluster's DR producer has had acknowledged every transaction it
     // had queued for the other when this was called (other databases keep writing, so the queues are seldom empty).
-    // LASTQUEUEDDRID counts only flushed DR buffers, and a buffer is flushed every DR_FLUSH_MILLIS: rows this
-    // database's name wrote in the last second are not queued yet, and they paused a DR stream once its tables were
-    // dropped (lab build #46). So the queues are read after a flush.
-    private static void awaitDrApplied(long waitMillis, VoltDBConnection... clusters) throws SQLException {
+    // The last rows are not in LASTQUEUEDDRID yet: a DR buffer counts once it is flushed, and the statistics are up to
+    // 5 s old. Read too early, the wait ended before those rows were applied, and they paused a DR stream once its
+    // tables were dropped (lab build #46). So the queues are read after DR_QUEUED_MILLIS.
+    static void awaitDrApplied(long waitMillis, String then, VoltDBConnection... clusters) throws SQLException {
         try {
-            Thread.sleep(DR_FLUSH_MILLIS);
+            Thread.sleep(DR_QUEUED_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return;
@@ -325,9 +328,9 @@ public class VoltDBProvider extends SQLProviderAdapter<VoltDBProvider.VoltDBGlob
                     break;
                 }
                 if (System.currentTimeMillis() >= deadline) {
-                    // dropping now may pause the DR stream for good (ENG-30630); said so the run's log explains it
+                    // going on now may pause the DR stream for good (ENG-30630); said so the run's log explains it
                     System.err.println("XDCR: what one cluster queued for the other was not applied within "
-                            + waitMillis / 1000 + " s; dropping the earlier database's tables anyway");
+                            + waitMillis / 1000 + " s; " + then + " anyway");
                     break;
                 }
                 try {

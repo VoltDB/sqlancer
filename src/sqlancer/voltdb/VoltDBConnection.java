@@ -61,6 +61,12 @@ public class VoltDBConnection extends SQLConnection {
     private static final Pattern PEER_DDL = Pattern.compile("^\\s*(create|drop|alter|partition|dr)\\b.*",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
+    // a schema change after which a table may no longer match rows written to it before: XDCR compares a table's
+    // columns and unique indexes, not its other indexes. DROP INDEX does not say whether the index is unique
+    private static final Pattern CHANGES_DR_TABLE = Pattern.compile(
+            "^\\s*(create\\s+(unique|assumeunique)\\s+index|drop\\s+(index|table)|alter\\s+table)\\b.*",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
     private final Connection connection;
     private final long retryMillis;
     private final boolean nodeFailures;
@@ -77,6 +83,8 @@ public class VoltDBConnection extends SQLConnection {
     // and the database is marked split when the peer refuses a change this cluster made
     private VoltDBConnection peer;
     private volatile boolean peerSplit;
+    // how long a change of a DR table waits, before it runs on the peer, for the rows written here (ENG-30630); 0: not
+    private long peerDdlWaitMillis;
     // the --ddl-hold file, or null
     private Path ddlHold;
 
@@ -153,8 +161,9 @@ public class VoltDBConnection extends SQLConnection {
         }
     }
 
-    public void setPeer(VoltDBConnection peer) {
+    public void setPeer(VoltDBConnection peer, long ddlWaitMillis) {
         this.peer = peer;
+        this.peerDdlWaitMillis = ddlWaitMillis;
     }
 
     public VoltDBConnection getPeer() {
@@ -170,6 +179,19 @@ public class VoltDBConnection extends SQLConnection {
     private void peerDdl(Method method, Object... args) {
         if (peer == null || !isWrite(method, args) || !PEER_DDL.matcher((String) args[0]).matches()) {
             return;
+        }
+        // ENG-30630: rows written here before the change, and still on their way when the peer makes it, no longer
+        // match the peer's table and pause that DR stream for good. The peer also refuses a unique index while it
+        // has rows that a DELETE still on its way removes. Rows written after the change are safe: the thread that
+        // runs this is the table's only writer, and goes on once the peer has the change too
+        if (peerDdlWaitMillis > 0 && CHANGES_DR_TABLE.matcher((String) args[0]).matches()) {
+            try {
+                VoltDBProvider.awaitDrApplied(peerDdlWaitMillis, "changing a table on the other cluster", this);
+            } catch (SQLException | IgnoreMeException e) {
+                // a node failure: the change still has to reach the peer
+                System.err.println("XDCR: could not wait for the other cluster to apply this one's rows before "
+                        + args[0] + ": " + e.getMessage());
+            }
         }
         try (Statement st = peer.createStatement()) {
             st.execute((String) args[0]);

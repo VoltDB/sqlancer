@@ -371,9 +371,17 @@ The script passes the provider `--xdcr` with the second cluster's client ports, 
    longer has, and pause that DR stream for good (ENG-30630). So, before those drops, the provider waits up to 60 s
    until each cluster's DR producer has had acknowledged everything it had queued (`@Statistics DRPRODUCERPARTITION`:
    LASTACKDRID reaches the LASTQUEUEDDRID of the start of the wait). LASTQUEUEDDRID counts only flushed DR buffers,
-   and VoltDB flushes them every second by default, so the wait starts 1.5 s in; read at once, it missed the last
-   rows and the stream paused (lab build #46). A wait that runs out says so on standard error. With
+   which VoltDB flushes every second by default, and the statistics are refreshed only every 5 s, so the wait reads
+   them 7 s in; read at once, it missed the last rows and the stream paused (lab build #46), and at 1.5 s it still
+   missed some. A wait that runs out says so on standard error. With
    `--avoid-known-bugs false` it does not wait.
+5. The same happens to rows still on their way when the peer makes a schema change that changes what XDCR compares of a
+   table: its columns and its unique indexes. VoltDB also refuses a unique index on a table that has rows, so the peer
+   refuses one while it has not yet applied the DELETE that emptied the table here, and the tables then differ. In a
+   nightly XDCR run over TLS one direction paused for good right after a `CREATE UNIQUE INDEX` reached the peer, and
+   every later database that wrote on that side failed to converge. So, before `CREATE UNIQUE INDEX`, `CREATE
+   ASSUMEUNIQUE INDEX`, `DROP INDEX`, `DROP TABLE` and `ALTER TABLE` run on the peer, they wait in the same way for the
+   rows written on this side, which takes at least 7 s each.
 
 ### XDCR with node failures (milestone 49)
 
@@ -1990,7 +1998,7 @@ The bugs below were found in milestone 29.
 
 | Ticket | Issue | Workaround |
 | --- | --- | --- |
-| ENG-30630 | XDCR: when one cluster has dropped and recreated a DR table (here replicated, where it was partitioned) and the other then writes rows into its old one, the first pauses the DR stream on the mismatched schema ("Received binary log with schema that doesn't match local catalog. Pausing this DR stream"), and once the other has recreated the table too and the catalogs match, the stream stays paused for good: nothing more replicates in that direction, not even a new table's rows, while DRROLE says ACTIVE. Also on 16.0.0. Found by lab build #43's XDCR run, which stalled after 157 databases. Critical. | A database waits for XDCR to apply what is queued before it drops its name's leftovers (step 4 of [XDCR](#xdcr)). |
+| ENG-30630 | XDCR: when one cluster has dropped and recreated a DR table (here replicated, where it was partitioned) and the other then writes rows into its old one, the first pauses the DR stream on the mismatched schema ("Received binary log with schema that doesn't match local catalog. Pausing this DR stream"), and once the other has recreated the table too and the catalogs match, the stream stays paused for good: nothing more replicates in that direction, not even a new table's rows, while DRROLE says ACTIVE. Also on 16.0.0. Found by lab build #43's XDCR run, which stalled after 157 databases. Critical. | A database waits for XDCR to apply what is queued before it drops its name's leftovers, and before a change of a table's columns or unique indexes runs on the peer (steps 4 and 5 of [XDCR](#xdcr)). |
 | ENG-30629 | When the file export target's output file name is taken, it logs "Output file for next period already exists ... ExportToFileClient will stop to prevent data loss" but does not stop: it retries the block at once, for good, with a stack trace each time (about 15,000 a second), and the block's rows are never exported. Two nodes on one host sharing an `outdir` take each other's names. Also on 16.0.0. Found by lab build #43, whose three nodes wrote 48 to 68 GB of `volt.log` each in 45 minutes, until the disk was full, and exported 26,955 of 28,240 rows. Critical. | Each node exports into its own voltdbroot; server logs over 256 MB are cut and fail the run. |
 
 ## The VIEWS oracle
