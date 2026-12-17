@@ -2,6 +2,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.voltdb.VoltTable;
 import org.voltdb.client.Client;
 import org.voltdb.client.ClientConfig;
 import org.voltdb.client.ClientFactory;
@@ -10,9 +11,12 @@ import org.voltdb.client.ProcCallException;
 
 /**
  * RemovedUserRepro SERVER JAR ROUNDS [control]: as the administrator sqlancer/sqlancer, one thread loads the classes of JAR with
- * @UpdateClasses and removes them, again and again; the main thread adds a user with @SetYamlConfiguration, removes it,
- * checks that @GetYamlConfiguration no longer lists it, and logs in as it, which must be refused. Prints BUG and exits
- * 0 at the first removed user that logs in; exits 1 after ROUNDS users without one. With control, no @UpdateClasses.
+ * @UpdateClasses and removes them, again and again; the main thread adds a user, logs in as it, removes it, checks that
+ * the cluster no longer lists it, and logs in as it again, which must be refused. Users are added and removed with CREATE
+ * USER and DROP USER where the cluster has SQL users (16.1 on: @SystemCatalog USERS has the column LOCKED), which
+ * ignores the configuration's users, and with @SetYamlConfiguration on an earlier version. Prints BUG and exits 0 at the
+ * first removed user that logs in; exits 1 after ROUNDS users without one, and 2 if no added user could log in. With
+ * control, no @UpdateClasses.
  */
 public class RemovedUserRepro {
     public static void main(String[] args) throws Exception {
@@ -43,36 +47,47 @@ public class RemovedUserRepro {
         if (!control) {
             classes.start();
         }
+        boolean sqlUsers = false;
+        VoltTable listed = admin.callProcedure("@SystemCatalog", "USERS").getResults()[0];
+        for (int i = 0; i < listed.getColumnCount(); i++) {
+            sqlUsers |= "LOCKED".equalsIgnoreCase(listed.getColumnName(i));
+        }
+        System.out.println("users changed with " + (sqlUsers ? "CREATE USER and DROP USER" : "@SetYamlConfiguration"));
         int updates = 0;
+        int added = 0;
         try {
             for (int i = 1; i <= rounds; i++) {
                 String user = "removed" + i;
                 String password = "pw" + i;
-                yaml(admin, ".users[" + user + "].password=" + password + "\n.users[" + user + "].roles=user");
-                yaml(admin, ".users[" + user + "]=null");
-                String users = admin.callProcedure("@GetYamlConfiguration", "deployment.users").getResults()[0]
-                        .fetchRow(0).getString("DATA");
+                if (sqlUsers) {
+                    change(admin, "@AdHoc", "CREATE USER " + user + " PASSWORD '" + password + "' ROLES user");
+                } else {
+                    change(admin, "@SetYamlConfiguration", "",
+                            ".users[" + user + "].password=" + password + "\n.users[" + user + "].roles=user");
+                }
+                // a login may be refused here on an earlier version: the same race can keep the user out of the catalog
+                added += logsIn(server, user, password) ? 1 : 0;
+                String users;
+                if (sqlUsers) {
+                    change(admin, "@AdHoc", "DROP USER " + user);
+                    users = admin.callProcedure("@SystemCatalog", "USERS").getResults()[0].toFormattedString();
+                } else {
+                    change(admin, "@SetYamlConfiguration", "", ".users[" + user + "]=null");
+                    users = admin.callProcedure("@GetYamlConfiguration", "deployment.users").getResults()[0].fetchRow(0)
+                            .getString("DATA");
+                }
                 if (users.contains(user)) {
-                    System.out.println("round " + i + ": @GetYamlConfiguration still lists " + user);
+                    System.out.println("round " + i + ": the cluster still lists " + user);
                     continue;
                 }
-                Client c = ClientFactory.createClient(new ClientConfig(user, password));
-                try {
-                    c.createConnection(server);
-                    ClientResponse r = c.callProcedure("@Ping");
-                    System.out.println("BUG: round " + i + ": " + user + ", removed and no longer listed by "
-                            + "@GetYamlConfiguration, logged in and ran @Ping (status " + r.getStatus() + ")");
+                if (logsIn(server, user, password)) {
+                    System.out.println("BUG: round " + i + ": " + user + ", removed and no longer listed, logged in and ran "
+                            + "@Ping");
                     stop.set(true);
                     if (!control) {
                         classes.join();
                     }
                     System.exit(0);
-                } catch (Exception e) {
-                    if (!String.valueOf(e.getMessage()).contains("Authentication rejected")) {
-                        System.out.println("round " + i + ": login failed otherwise: " + e.getMessage());
-                    }
-                } finally {
-                    c.close();
                 }
                 updates++;
             }
@@ -82,18 +97,35 @@ public class RemovedUserRepro {
                 classes.join();
             }
         }
-        System.out.println("no removed user logged in, " + updates + " users");
-        System.exit(1);
+        System.out.println("no removed user logged in, " + updates + " users, " + added + " of which logged in before");
+        System.exit(added == 0 ? 2 : 1);
     }
 
-    // @SetYamlConfiguration('', assignments), retried while another catalog update is in progress
-    private static void yaml(Client admin, String assignments) throws Exception {
+    // whether the user logs in and runs @Ping; false if its credentials are refused
+    private static boolean logsIn(String server, String user, String password) throws Exception {
+        Client c = ClientFactory.createClient(new ClientConfig(user, password));
+        try {
+            c.createConnection(server);
+            return c.callProcedure("@Ping").getStatus() == ClientResponse.SUCCESS;
+        } catch (Exception e) {
+            if (!String.valueOf(e.getMessage()).contains("Authentication rejected")) {
+                System.out.println(user + ": login failed otherwise: " + e.getMessage());
+            }
+            return false;
+        } finally {
+            c.close();
+        }
+    }
+
+    // a change of the users, retried while another catalog update is in progress
+    private static void change(Client admin, String procedure, Object... args) throws Exception {
         for (int attempt = 0;; attempt++) {
             try {
-                admin.callProcedure("@SetYamlConfiguration", "", assignments);
+                admin.callProcedure(procedure, args);
                 return;
             } catch (ProcCallException e) {
-                if (attempt > 200 || !String.valueOf(e.getMessage()).contains("in progress")) {
+                String m = String.valueOf(e.getMessage());
+                if (attempt > 200 || !m.contains("in progress") && !m.contains("retry later")) {
                     throw e;
                 }
                 Thread.sleep(20);

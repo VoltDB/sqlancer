@@ -43,6 +43,7 @@ import sqlancer.voltdb.gen.VoltDBInsertGenerator;
 import sqlancer.voltdb.gen.VoltDBTableGenerator;
 import sqlancer.voltdb.gen.VoltDBUpdateGenerator;
 import sqlancer.voltdb.gen.VoltDBViewGenerator;
+import sqlancer.voltdb.oracle.VoltDBLoginOracle;
 import sqlancer.voltdb.oracle.VoltDBTransientCheck;
 
 /**
@@ -244,6 +245,20 @@ public class VoltDBProvider extends SQLProviderAdapter<VoltDBProvider.VoltDBGlob
                 } catch (SQLException e) {
                     if (!e.getMessage().contains("already exists")) {
                         throw e;
+                    }
+                }
+            }
+            // SQL users (16.1 on): the first start moves the configuration's users into the user storage without the
+            // roles that do not exist yet, so reader and writer get theirs here
+            if (VoltDBLoginOracle.hasSqlUsers(sqlCon)) {
+                for (String grant : new String[] { "GRANT ROLE sqlancer_read TO USER reader",
+                        "GRANT ROLE sqlancer_write TO USER writer" }) {
+                    try {
+                        VoltDBLoginOracle.userStatement(sqlCon, grant);
+                    } catch (SQLException e) {
+                        if (!e.getMessage().contains("already has role")) {
+                            throw e;
+                        }
                     }
                 }
             }
